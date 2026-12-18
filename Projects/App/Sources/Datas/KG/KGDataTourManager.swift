@@ -21,15 +21,11 @@ class KGDataTourManager: NSObject {
     private var lastListRequest : KGDataTourListRequest?;
     
     func requestList(request req: KGDataTourListRequest, completion:  @escaping TourListCompletionHandler){
-        print("request \(req.urlRequest)");
-        
         UIApplication.shared.isNetworkActivityIndicatorVisible = true;
         URLSession.shared.dataTask(with: req.urlRequest) { (resData, res, error) in
             UIApplication.offNetworking();
 
-            let resultString = String(data: resData ?? Data(), encoding: .utf8);
             guard error == nil else{
-                print("fail response \(error.debugDescription) - \(resultString ?? "") - \(res?.description ?? "")");
                 // Must still call completion — callers (TourListViewModel)
                 // key isLoading/isFetchingNext resets off this callback
                 // firing; skipping it here left those flags stuck true
@@ -38,20 +34,34 @@ class KGDataTourManager: NSObject {
                 return;
             }
 
-            print("succ response \(error.debugDescription) - \(resultString ?? "") - \(res?.description ?? "")");
+            let status = (res as? HTTPURLResponse)?.statusCode ?? 0;
+            guard (200..<300).contains(status) else {
+                completion(0, [], 0, NSError(domain: "TourAPI.HTTP", code: status));
+                return;
+            }
 
             do{
                 /*
                  "response":{"header":{"resultCode":"0000",\"resultMsg":"OK"},"body":{"items":{"item":[{...}, {...}, {...}]
                  */
-                print("start parsing json");
-                var json = try JSONSerialization.jsonObject(with: resData ?? Data(), options: JSONSerialization.ReadingOptions.allowFragments) as? [String : AnyObject] ?? [:];
-                var response = json["response"] as? [String : AnyObject] ?? [:];
-                let header = KGDataTourResponseHeader(response["header"] as? [String : AnyObject] ?? [:]);
+                let json = try JSONSerialization.jsonObject(with: resData ?? Data()) as? [String : AnyObject];
+                let response = json?["response"] as? [String : AnyObject];
+                let header = response?["header"] as? [String : AnyObject];
+                let resultCode = (header?["resultCode"] as? NSNumber)?.intValue
+                    ?? (header?["resultCode"] as? String).flatMap { Int($0) };
+                // TourAPI uses result 03 for a legitimate no-data response.
+                if resultCode == 3 {
+                    completion(0, [], 0, nil);
+                    return;
+                }
+                guard resultCode == 0, let body = response?["body"] as? [String : AnyObject] else {
+                    completion(0, [], 0, NSError(domain: "TourAPI.Response", code: resultCode ?? -1));
+                    return;
+                }
 
-                var body = response["body"] as? [String : AnyObject] ?? [:];
-                var container = body["items"] as? [String : AnyObject] ?? [:];
-                let items = container["item"] as? [[String : AnyObject]] ?? [];
+                let container = body["items"] as? [String : AnyObject];
+                let item = container?["item"];
+                let items = item as? [[String : AnyObject]] ?? (item as? [String : AnyObject]).map { [$0] } ?? [];
                 var tourInfos : [KGDataTourInfo] = [];
                 for item in items{
                     tourInfos.append(KGDataTourInfo(item));
@@ -59,13 +69,16 @@ class KGDataTourManager: NSObject {
 
                 // pageNo and totalCount are in body, not header
                 let pageNo = (body["pageNo"] as? NSNumber)?.intValue ?? 0;
-                let totalCount = (body["totalCount"] as? NSNumber)?.intValue ?? 0;
+                guard let totalCount = (body["totalCount"] as? NSNumber)?.intValue ?? (body["totalCount"] as? String).flatMap({ Int($0) }),
+                      (totalCount == 0 || !items.isEmpty) else {
+                    completion(0, [], 0, NSError(domain: "TourAPI.Response", code: -1));
+                    return;
+                }
 
                 print("tour infos - \(tourInfos.count) - pageNo[\(pageNo)] totalCount[\(totalCount)]");
 
                 completion(pageNo, tourInfos, totalCount, nil);
             }catch let error{
-                print("json error - \(error)");
                 completion(0, [], 0, error as NSError);
             }
         }.resume();

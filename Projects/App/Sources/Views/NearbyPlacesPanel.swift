@@ -46,7 +46,7 @@ enum NearbyPanelLayout {
 // MARK: - Content state
 
 enum NearbyPanelContent {
-    case loading, zoomIn, empty, list
+    case loading, zoomIn, empty, failed, list
 }
 
 // MARK: - Panel
@@ -69,6 +69,7 @@ struct NearbyPlacesPanel: View {
     let onSelect: (KGDataTourInfo) -> Void
     let onOpenDetails: (KGDataTourInfo) -> Void
     let onToggleFavorite: (KGDataTourInfo) -> Void
+    let onRetry: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragTranslation: CGFloat = 0
@@ -199,6 +200,18 @@ struct NearbyPlacesPanel: View {
             message(icon: "arrow.up.left.and.arrow.down.right", text: "Zoom in to see places".localized())
         case .empty:
             message(icon: "mappin.slash", text: "No places here...".localized())
+        case .failed:
+            ScrollView {
+                VStack(spacing: 12) {
+                    Text("Couldn't load nearby places".localized())
+                        .multilineTextAlignment(.center)
+                    Button("Try Again".localized(), action: onRetry)
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                }
+                .frame(maxWidth: .infinity)
+                .padding()
+            }
         case .list:
             placeList
         }

@@ -29,6 +29,7 @@ class LocationManager: NSObject, CLLocationManagerDelegate {
 
     override init() {
         super.init();
+        authorizationStatus = clManager.authorizationStatus;
         clManager.delegate = self;
         clManager.desiredAccuracy = kCLLocationAccuracyHundredMeters;
         clManager.distanceFilter = 500;
@@ -39,6 +40,8 @@ class LocationManager: NSObject, CLLocationManagerDelegate {
     }
 
     func requestLocation() {
+        guard !isLocating, clManager.authorizationStatus == .authorizedWhenInUse
+                || clManager.authorizationStatus == .authorizedAlways else { return; }
         isLocating = true;
         clManager.requestLocation();
     }
@@ -55,7 +58,7 @@ class LocationManager: NSObject, CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         isLocating = false;
         locationErrorCount += 1;
-        print("LocationManager error: \(error)");
+        print("LocationManager error code: \((error as NSError).code)");
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
