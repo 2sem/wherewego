@@ -855,8 +855,6 @@ struct TourInfoScreen: View {
     // MARK: - Map helpers
 
     private func fetchRoute(from src: CLLocationCoordinate2D, to dest: CLLocationCoordinate2D) async {
-        print("[Route] fetchRoute called: src=(\(src.latitude),\(src.longitude)) dest=(\(dest.latitude),\(dest.longitude))");
-
         let request = MKDirections.Request();
         request.source      = MKMapItem(placemark: MKPlacemark(coordinate: src));
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: dest));
@@ -869,7 +867,7 @@ struct TourInfoScreen: View {
         };
 
         if let error = error {
-            print("[Route] MKDirections error: \(error)");
+            print("[Route] MKDirections error code: \((error as NSError).code)");
             return;
         }
 
@@ -891,8 +889,6 @@ struct TourInfoScreen: View {
         let points = polyline.points();
         routeCoordinates = (0..<polyline.pointCount).map { points[$0].coordinate };
         print("[Route] routeCoordinates set, count: \(routeCoordinates.count)");
-        print("[Route] first: (\(routeCoordinates.first?.latitude ?? -1), \(routeCoordinates.first?.longitude ?? -1))");
-        print("[Route] last:  (\(routeCoordinates.last?.latitude ?? -1), \(routeCoordinates.last?.longitude ?? -1))");
 
         // Adjust camera to fit entire route (not while following the user in full screen)
         if !routeCoordinates.isEmpty && !isMapFullScreen {

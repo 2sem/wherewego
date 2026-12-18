@@ -45,6 +45,16 @@ final class NearbyPlacesFilterTests: XCTestCase {
         XCTAssertEqual(result.places.first?.distance.map { $0 < 200 }, true);
     }
 
+    func test_changingOriginReordersPlacesByDistance() {
+        let nearGPS = place(1, lat: 37.501, lon: 127.0);
+        let nearDestination = place(2, lat: 37.508, lon: 127.0);
+        let infos = [nearGPS, nearDestination];
+        let gps = NearbyPlacesFilter.make(infos: infos, region: region, selected: nil, origin: center);
+        let destination = NearbyPlacesFilter.make(infos: infos, region: region, selected: nil, origin: nearDestination.location);
+        XCTAssertEqual(gps.places.map(\.id), [1, 2]);
+        XCTAssertEqual(destination.places.map(\.id), [2, 1]);
+    }
+
     func test_sameDistanceBreaksTieById() {
         let a = place(9, lat: 37.501, lon: 127.0);
         let b = place(4, lat: 37.501, lon: 127.0);

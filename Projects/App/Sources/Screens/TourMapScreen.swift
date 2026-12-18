@@ -11,10 +11,12 @@ struct TourMapScreen: View {
     @State private var showLocationErrorAlert = false
     @State private var showReviewAlert = false
     @State private var showNoDataAlert = false
-    // Gates the location-error alert to only user-tap-initiated requests
-    // (see handleLocationButtonTap) — the automatic launch-time location
-    // request failing shouldn't pop an alert the user never asked for.
-    @State private var isLocationButtonRequest = false
+    // Only a user-tap-initiated location request can show an error alert.
+    @State private var locationErrorCountAtTap: Int?
+    @State private var hasStartedLocation = false
+    @State private var canAutomaticallyRecenter = true
+    @State private var showDestinationSearch = false
+    @State private var destination: MapDestination?
     @State private var selectedTour: KGDataTourInfo? = nil
     @State private var mapCameraPosition: MapCameraPosition = .automatic
     @State private var savedCameraPosition: MapCameraPosition? = nil
@@ -27,6 +29,7 @@ struct TourMapScreen: View {
     // period before firing.
     @State private var showZoomInHint = false
     @State private var viewportFetchTask: Task<Void, Never>? = nil
+    @State private var cameraTarget: CLLocationCoordinate2D?
     // Quiet browsing: an empty result only pops the modal alert when the
     // user explicitly changed the type filter — a drag/zoom/location fetch
     // landing empty is a normal, frequent part of exploring a map and shows
@@ -88,13 +91,16 @@ struct TourMapScreen: View {
                 .toolbar { toolbarItems }
                 .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         }
-        .alert("\"WhereWeGo\" needs to use your location".localized(), isPresented: $showLocationAlert) {
+        .sheet(isPresented: $showDestinationSearch) {
+            DestinationSearchScreen(onSelect: focusDestination)
+        }
+        .alert("Location access is off".localized(), isPresented: $showLocationAlert) {
             Button("Settings".localized()) {
                 UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!);
             }
             Button("Ok".localized()) {}
         } message: {
-            Text("This app will not work without the location permission.".localized())
+            Text("Enable location in Settings to use My Location, or search for a destination.".localized())
         }
         .alert("앱 평가 및 추천".localized(), isPresented: $showReviewAlert) {
             Button(String(format: "'%@' 평가".localized(), UIApplication.shared.displayName ?? "")) {
@@ -124,19 +130,15 @@ struct TourMapScreen: View {
             handleLocationChange(newLoc);
         }
         .onChange(of: locationManager.isLocating) { wasLocating, isLocating in
-            // A request cycle just ended (success or failure — LocationManager
-            // flips isLocating false in both didUpdateLocations and
-            // didFailWithError). Only a button-tap-initiated request should
-            // ever surface the error alert, so consume the flag here rather
-            // than leaving it set for whatever unrelated request comes next
-            // (e.g. the automatic launch-time fix).
-            if wasLocating && !isLocating { isLocationButtonRequest = false; }
+            guard wasLocating && !isLocating, let startingCount = locationErrorCountAtTap else { return; }
+            showLocationErrorAlert = locationManager.locationErrorCount > startingCount;
+            locationErrorCountAtTap = nil;
         }
-        .onChange(of: locationManager.locationErrorCount) { old, new in
-            if new > old && isLocationButtonRequest { showLocationErrorAlert = true; }
+        .onChange(of: locationManager.locationErrorCount) { _, _ in
+            startFallbackMapIfNeeded();
         }
         .onChange(of: locationManager.authorizationStatus) { _, status in
-            if status == .denied { showLocationAlert = true; }
+            if status == .denied || status == .restricted { startFallbackMapIfNeeded(); }
         }
         .onChange(of: typeIndex) { _, _ in
             viewModel.selectedType = typeOptions[typeIndex].1;
@@ -145,35 +147,28 @@ struct TourMapScreen: View {
                 // the user with a modal "No Results" alert — everything else
                 // (drag/zoom/location) is quiet, inline-only browsing.
                 expectingAlertOnEmpty = true;
-                viewModel.fetchList();
+                if viewportFetchTask != nil, let region = currentRegion {
+                    cancelViewportFetch();
+                    fetchViewport(region);
+                } else {
+                    viewModel.fetchList();
+                }
             }
         }
-        .onChange(of: viewModel.isLoading) { oldValue, newValue in
-            print("[TourMapScreen] isLoading changed: \(oldValue) → \(newValue), infos: \(viewModel.infos.count), total: \(viewModel.totalCount)");
-            guard oldValue && !newValue else { return };
-            if viewModel.infos.isEmpty && viewModel.location != nil {
+        .onChange(of: viewModel.listRevision) { _, _ in
+            if !viewModel.listFailed && viewModel.infos.isEmpty {
                 if expectingAlertOnEmpty {
                     showNoDataAlert = true;
                 }
-            } else {
+            } else if !viewModel.listFailed {
                 // First page loaded — auto-fetch remaining pages
                 viewModel.fetchAllPages();
             }
             expectingAlertOnEmpty = false;
-            refreshNearby();
+            refreshSelectionAndNearby();
         }
         .onChange(of: viewModel.infos.count) { _, _ in
-            // If the selected place fell out of the current results (type
-            // filter changed, or the search center moved far enough that it's
-            // no longer nearby), drop the stale selection and its saved
-            // camera position rather than leaving it pinned in the panel over
-            // content that no longer matches, or letting a later deselect
-            // snap back to a position from before the move.
-            if let selected = selectedTour, !viewModel.infos.contains(where: { $0.id == selected.id }) {
-                selectedTour = nil;
-                savedCameraPosition = nil;
-            }
-            refreshNearby();
+            refreshSelectionAndNearby();
         }
         .onChange(of: viewModel.coveredRadius) { _, _ in refreshNearby(); }
         .onChange(of: navPath.count) { _, _ in
@@ -182,6 +177,7 @@ struct TourMapScreen: View {
         }
         .onChange(of: selectedTour?.id) { _, id in
             if let loc = selectedTour?.location {
+                cameraTarget = nil;
                 // Only the first selection saves the camera, so deselecting
                 // after hopping between places restores the pre-selection view.
                 if savedCameraPosition == nil { savedCameraPosition = mapCameraPosition; }
@@ -244,7 +240,8 @@ struct TourMapScreen: View {
     private var nearbyContent: NearbyPanelContent {
         if showZoomInHint { return .zoomIn; }
         if !nearby.places.isEmpty { return .list; }
-        if viewModel.isLoading || viewModel.location == nil { return .loading; }
+        if viewModel.isLoading || viewModel.location == nil || viewportFetchTask != nil { return .loading; }
+        if viewModel.listFailed { return .failed; }
         return .empty;
     }
 
@@ -256,9 +253,9 @@ struct TourMapScreen: View {
             content: nearbyContent,
             selectedId: selectedTour?.id,
             favoriteIds: favoriteIds,
-            // Without a GPS fix the sort origin is the map center, which
-            // isn't a distance the user cares about.
-            showsDistance: locationManager.currentLocation != nil,
+            // Row distances are unlabeled and conventionally mean distance
+            // from the user. Don't show them when sorting from a destination.
+            showsDistance: destination == nil && locationManager.currentLocation != nil,
             loadedCount: viewModel.infos.count,
             pagingTotal: viewModel.totalCount,
             isPaging: viewModel.hasMorePages,
@@ -266,7 +263,8 @@ struct TourMapScreen: View {
             detent: $detent,
             onSelect: { selectPlace($0); },
             onOpenDetails: { navigateToDetail(info: $0); },
-            onToggleFavorite: { toggleFavorite($0); }
+            onToggleFavorite: { toggleFavorite($0); },
+            onRetry: { viewModel.fetchList(); }
         )
     }
 
@@ -293,13 +291,22 @@ struct TourMapScreen: View {
     }
 
     private func refreshNearby() {
-        let origin = locationManager.currentLocation ?? currentRegion?.center ?? viewModel.location;
+        let origin = destination?.coordinate ?? locationManager.currentLocation
+            ?? currentRegion?.center ?? viewModel.location;
         nearby = NearbyPlacesFilter.make(
             infos: viewModel.infos,
             region: currentRegion,
             selected: selectedTour,
             origin: origin
         );
+    }
+
+    private func refreshSelectionAndNearby() {
+        if let selected = selectedTour, !viewModel.infos.contains(where: { $0.id == selected.id }) {
+            savedCameraPosition = nil;
+            selectedTour = nil;
+        }
+        refreshNearby();
     }
 
     private func reloadFavorites() {
@@ -358,6 +365,10 @@ struct TourMapScreen: View {
                             )
                     }
                 }
+                if let destination {
+                    Marker(destination.title, systemImage: "mappin", coordinate: destination.coordinate)
+                        .tint(.purple)
+                }
 
                 // Tour markers — identity keyed on the place's own contentid
                 // (not array offset), so a list change only rebuilds the
@@ -377,31 +388,17 @@ struct TourMapScreen: View {
             .mapControls {
                 MapCompass()
             }
-            .onMapCameraChange { context in
-                currentRegion = context.region;
-                requestedSpan = context.region.span.latitudeDelta;
-                refreshNearby();
-                // Selection pans must not become the user's remembered zoom.
-                // Also gated on
-                // isLocationResolved — until launch's own camera move has
-                // actually been applied (recenterAndFetch, or a resolved
-                // denied/restricted status), this fires for the map's
-                // initial .automatic country-wide framing, which would
-                // otherwise clobber the zoom just restored in
-                // onScreenAppear before the user ever touched the map.
-                if selectedTour == nil, isLocationResolved {
-                    mapSpan = context.region.span;
-                }
-            }
             .onMapCameraChange(frequency: .continuous) { context in
-                handleMapMoving();
+                if mapCameraPosition.positionedByUser, cameraTarget != nil { cameraTarget = nil; }
+                cancelViewportFetch();
+                if showZoomInHint { showZoomInHint = false; }
                 // Keep mapSpan current through an in-progress drag/pinch too
                 // (not just on settle) so a location-button tap right after
                 // a gesture, before it settles, still uses the live zoom
                 // instead of a stale one. Skip the @State write when nothing
                 // actually changed. Gated on isLocationResolved for the same
                 // reason as the handler above.
-                if selectedTour == nil, isLocationResolved,
+                if selectedTour == nil, isLocationResolved, cameraTarget == nil,
                    mapSpan.latitudeDelta != context.region.span.latitudeDelta
                     || mapSpan.longitudeDelta != context.region.span.longitudeDelta {
                     mapSpan = context.region.span;
@@ -561,6 +558,18 @@ struct TourMapScreen: View {
 
     @ToolbarContentBuilder
     private var toolbarItems: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarLeading) {
+            Button {
+                showDestinationSearch = true;
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.primary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Search destinations".localized())
+            .accessibilityHint("Find a city, neighborhood, or landmark".localized())
+        }
         ToolbarItem(placement: .principal) {
             Menu {
                 Picker("Type", selection: $typeIndex) {
@@ -597,11 +606,13 @@ struct TourMapScreen: View {
     // MARK: - Helpers
 
     private func onScreenAppear() {
+        reloadFavorites();
+        guard !hasStartedLocation else { return; }
+        hasStartedLocation = true;
+        mapSpan = initialMapSpan();
+
         locationManager.requestAuthorization();
         locationManager.requestLocation();
-
-        mapSpan = initialMapSpan();
-        reloadFavorites();
 
         // Seed the launch camera from CLLocationManager's own cached fix,
         // read synchronously — skips the country-wide `.automatic` framing
@@ -618,6 +629,9 @@ struct TourMapScreen: View {
         // against that framing clobbering the restored mapSpan.
         if let cached = locationManager.lastKnownLocation {
             mapCameraPosition = .region(MKCoordinateRegion(center: cached, span: mapSpan));
+        }
+        if locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted {
+            startFallbackMapIfNeeded();
         }
 
         // Handle deep link that arrived before screen was ready
@@ -677,11 +691,11 @@ struct TourMapScreen: View {
     /// of the map area visible above the panel, at the current zoom. Uses the
     /// panel's height for the current detent (selection has already moved it
     /// to half by the time this runs).
-    private func centeredCoordinate(for loc: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+    private func centeredCoordinate(for loc: CLLocationCoordinate2D, latitudeDelta: Double? = nil) -> CLLocationCoordinate2D {
         let mapHeight = metrics.height + metrics.bottomInset;
         guard mapHeight > 0 else { return loc; }
 
-        let latitudeDelta = currentRegion?.span.latitudeDelta ?? mapSpan.latitudeDelta;
+        let latitudeDelta = latitudeDelta ?? currentRegion?.span.latitudeDelta ?? mapSpan.latitudeDelta;
         let panelTop = panelAvailableHeight - panelHeight(for: detent);
 
         // How far the middle of the uncovered map sits above the map center.
@@ -693,6 +707,8 @@ struct TourMapScreen: View {
 
     private func zoomIn() {
         guard let region = currentRegion else { return };
+        cameraTarget = nil;
+        cancelViewportFetch();
         let newDelta = max(0.002, region.span.latitudeDelta / 2);
         requestedSpan = newDelta;
         withAnimation(.easeInOut(duration: 0.3)) {
@@ -705,6 +721,8 @@ struct TourMapScreen: View {
 
     private func zoomOut() {
         guard let region = currentRegion else { return };
+        cameraTarget = nil;
+        cancelViewportFetch();
         let newDelta = min(2.0, region.span.latitudeDelta * 2);
         requestedSpan = newDelta;
         withAnimation(.easeInOut(duration: 0.3)) {
@@ -728,13 +746,12 @@ struct TourMapScreen: View {
     private func handleLocationButtonTap() {
         guard locationManager.authorizationStatus != .denied,
               locationManager.authorizationStatus != .restricted else {
-            // Already denied — asking again silently does nothing; surface
-            // the same alert used for the deny transition instead.
             showLocationAlert = true;
             return;
         }
 
-        isLocationButtonRequest = true;
+        locationErrorCountAtTap = locationManager.locationErrorCount;
+        canAutomaticallyRecenter = true;
 
         // Clear the saved camera position BEFORE deselecting: the
         // selectedTour?.id onChange below restores savedCameraPosition on
@@ -746,33 +763,63 @@ struct TourMapScreen: View {
         if let loc = locationManager.currentLocation {
             recenterAndFetch(loc);
         }
+        locationManager.requestAuthorization();
         locationManager.requestLocation();
     }
 
     private func handleLocationChange(_ newLoc: CLLocationCoordinate2D?) {
         guard let loc = newLoc else { return };
         refreshNearby();
+        guard canAutomaticallyRecenter else { return };
         recenterAndFetch(loc);
     }
 
     private func recenterAndFetch(_ loc: CLLocationCoordinate2D) {
-        viewModel.location = loc;
-        // Clamp to the zoom-in hint cutoff so recentering never lands more
-        // zoomed out than that — landing past it would immediately trigger
-        // the "zoom in" hint instead of showing results. Scale both deltas
-        // together (rather than forcing a square span) so the aspect ratio
-        // the map last settled on is preserved — see mapSpan's comment.
+        destination = nil;
         var span = mapSpan;
-        let maxLatDelta = spanForRadius(zoomInHintRadiusMeters);
-        if span.latitudeDelta > maxLatDelta {
-            let scale = maxLatDelta / span.latitudeDelta;
+        let radius = halfDiagonalMeters(of: MKCoordinateRegion(center: loc, span: span));
+        if radius > zoomInHintRadiusMeters {
+            let scale = zoomInHintRadiusMeters / radius;
             span = MKCoordinateSpan(
                 latitudeDelta: span.latitudeDelta * scale,
                 longitudeDelta: span.longitudeDelta * scale
             );
         }
-        mapCameraPosition = .region(MKCoordinateRegion(center: loc, span: span));
-        viewModel.fetchList();
+        moveToRegion(MKCoordinateRegion(center: loc, span: span));
+    }
+
+    private func focusDestination(_ result: MapDestination) {
+        canAutomaticallyRecenter = false;
+        locationErrorCountAtTap = nil;
+        destination = result;
+        detent = .half;
+        // Start at neighborhood scale for city, district and point searches.
+        // This keeps nearby pins visible instead of opening at a city-wide zoom.
+        let delta = spanForRadius(3_000);
+        let center = centeredCoordinate(for: result.coordinate, latitudeDelta: delta);
+        moveToRegion(MKCoordinateRegion(center: center, span: MKCoordinateSpan(latitudeDelta: delta, longitudeDelta: delta)),
+                     clearResults: true);
+    }
+
+    private func startFallbackMapIfNeeded() {
+        guard viewModel.location == nil, locationManager.currentLocation == nil,
+              destination == nil, !mapCameraPosition.positionedByUser else { return };
+        let seoul = CLLocationCoordinate2D(latitude: 37.5665, longitude: 126.9780);
+        let delta = spanForRadius(3_000);
+        moveToRegion(MKCoordinateRegion(center: seoul, span: MKCoordinateSpan(latitudeDelta: delta, longitudeDelta: delta)));
+    }
+
+    private func moveToRegion(_ region: MKCoordinateRegion, clearResults: Bool = false) {
+        cancelViewportFetch();
+        expectingAlertOnEmpty = false;
+        savedCameraPosition = nil;
+        selectedTour = nil;
+        showZoomInHint = false;
+        currentRegion = region;
+        cameraTarget = region.center;
+        mapCameraPosition = .region(region);
+        fetchViewport(region, clearResults: clearResults);
+        refreshNearby();
     }
 
     private func handleDeepLink(_ newId: Int?) {
@@ -790,6 +837,8 @@ struct TourMapScreen: View {
     /// browse by dragging the map.
     private var isLocationResolved: Bool {
         locationManager.currentLocation != nil
+            || destination != nil
+            || locationManager.locationErrorCount > 0
             || locationManager.authorizationStatus == .denied
             || locationManager.authorizationStatus == .restricted;
     }
@@ -831,33 +880,36 @@ struct TourMapScreen: View {
     /// technically allow it up to 20km.
     private let zoomInHintRadiusMeters: Double = 10000;
 
-    /// Cancels the pending viewport fetch and clears any stale "zoom in"
-    /// hint the instant the camera starts moving again, rather
-    /// than waiting for it to settle — so a hint computed for the position
-    /// being left doesn't linger through the drag/zoom that's about to
-    /// invalidate it. Guarded so this never writes @State on every frame,
-    /// only when there's actually something pending or visible to clear.
-    private func handleMapMoving() {
-        if viewportFetchTask != nil {
-            viewportFetchTask?.cancel();
-            viewportFetchTask = nil;
-        }
-        if showZoomInHint {
-            showZoomInHint = false;
-        }
+    private func cancelViewportFetch() {
+        guard let task = viewportFetchTask else { return };
+        task.cancel();
+        viewportFetchTask = nil;
     }
 
     /// Called when the map camera settles (`.onMapCameraChange(frequency:
     /// .onEnd)`). Fetches whatever is now visible, after a short grace
     /// period, unless: the view is zoomed out past zoomInHintRadiusMeters
     /// (shows a "zoom in" hint instead), a card is open, or the visible area
-    /// is already inside what's been fetched — recentering or deselecting
-    /// moves the camera back over already-covered ground, so this coverage
-    /// check is what keeps those from re-fetching without needing a
-    /// separate "was this programmatic" flag.
+    /// is already inside what's been requested. Explicit destination and
+    /// GPS moves load immediately; their settle updates only the bounds
+    /// and persisted zoom.
     private func handleMapSettled(_ region: MKCoordinateRegion) {
-        guard isLocationResolved else { return };
+        // Ignore delayed settles from a camera position superseded by a
+        // destination or recenter. An actual user gesture relinquishes this gate.
+        let arrivedAtRequestedRegion: Bool;
+        if let target = cameraTarget, !mapCameraPosition.positionedByUser {
+            guard distanceMeters(target, region.center) < 250 else { return };
+            cameraTarget = nil;
+            arrivedAtRequestedRegion = true;
+        } else {
+            arrivedAtRequestedRegion = false;
+        }
+        currentRegion = region;
+        requestedSpan = region.span.latitudeDelta;
+        refreshNearby();
+        guard isLocationResolved || mapCameraPosition.positionedByUser else { return };
         guard selectedTour == nil else { return };
+        mapSpan = region.span;
 
         // Persist this as the user's current zoom level regardless of what
         // happens below (hint vs. fetch vs. already-covered) — it's still a
@@ -872,29 +924,44 @@ struct TourMapScreen: View {
         let visibleRadius = halfDiagonalMeters(of: region);
 
         guard visibleRadius <= zoomInHintRadiusMeters else {
+            cancelViewportFetch();
+            if !arrivedAtRequestedRegion && (viewModel.isLoading || viewModel.hasMorePages) {
+                viewModel.invalidateListRequest();
+                expectingAlertOnEmpty = false;
+            }
             showZoomInHint = true;
             return;
         }
         showZoomInHint = false;
+        // Programmatic moves already requested this area. A MapKit camera
+        // fit can adjust its aspect ratio; don't immediately fetch it twice.
+        guard !arrivedAtRequestedRegion else { return };
 
         let newCenter = region.center;
         if let center = viewModel.location {
-            let coveredRadius = Double(viewModel.coveredRadius);
+            let coveredRadius = Double(viewModel.viewportCoverageRadius);
             if distanceMeters(center, newCenter) + visibleRadius <= coveredRadius {
+                cancelViewportFetch();
                 return;
             }
         }
 
-        let candidateRadius = min(20000, max(500, Int((visibleRadius * 1.5).rounded())));
-
-        viewportFetchTask?.cancel();
+        cancelViewportFetch();
+        // Invalidate an older request now, not when the new debounce fires.
+        viewModel.invalidateListRequest();
+        expectingAlertOnEmpty = false;
         viewportFetchTask = Task {
-            try? await Task.sleep(nanoseconds: 250_000_000);
+            try? await Task.sleep(for: .milliseconds(250));
             guard !Task.isCancelled else { return };
-            viewModel.location = newCenter;
-            viewModel.radius   = candidateRadius;
-            viewModel.fetchList();
+            viewportFetchTask = nil;
+            fetchViewport(region);
         }
     }
 
+    private func fetchViewport(_ region: MKCoordinateRegion, clearResults: Bool = false) {
+        let radius = min(20_000, max(500, Int((halfDiagonalMeters(of: region) * 1.5).rounded())));
+        viewModel.location = region.center;
+        viewModel.radius = radius;
+        viewModel.fetchList(clearResults: clearResults);
+    }
 }

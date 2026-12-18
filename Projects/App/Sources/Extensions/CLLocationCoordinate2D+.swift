@@ -56,7 +56,6 @@ extension CLLocationCoordinate2D{
         }
         
         //print("http://map.daum.net/?sX=\(self.location!.latitude)&sY=\(self.location!.longitude)&sName=\("Current Location".localized())&eX=\(self.info.location!.latitude)&eY=\(self.info.location!.longitude)&eName=\(self.info.title)");
-        print("open url \(url)");
         return url;
         //UIApplication.shared.open(url, options: [:], completionHandler: nil);
     }

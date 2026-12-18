@@ -2,6 +2,14 @@ import Foundation
 import CoreLocation
 import Observation
 
+protocol NearbyToursLoading {
+    func requestList(locale: Locale, type: KGDataTourInfo.ContentType?, location: CLLocationCoordinate2D,
+                     radius: UInt, completion: @escaping KGDataTourManager.TourListCompletionHandler) -> KGDataTourListRequest?
+    func requestList(request: KGDataTourListRequest, completion: @escaping KGDataTourManager.TourListCompletionHandler)
+}
+
+extension KGDataTourManager: NearbyToursLoading {}
+
 private struct PlaceStoreKey: Hashable {
     let lat: Double;    // rounded to 3 dp (~110 m bucket)
     let lng: Double;
@@ -79,9 +87,17 @@ class TourListViewModel {
     // doing a viewport coverage test should read this, not `radius` (which
     // is only the last *requested* radius, not necessarily what's loaded).
     var coveredRadius: Int = 0;
+    private(set) var listFailed = false;
+    private(set) var listRevision = 0;
 
     var hasMorePages: Bool { totalCount > 0 && infos.count < totalCount; }
+    // Do not fire a second call for an already requested viewport while
+    // loading; failed first pages remain retryable without claiming cache coverage.
+    var viewportCoverageRadius: Int {
+        isLoading || isFetchingNext || listFailed ? radius : coveredRadius;
+    }
 
+    private let service: any NearbyToursLoading;
     private var lastRequest: KGDataTourListRequest? = nil;
     private var isFetchingNext: Bool = false;
     private var placeStores: [PlaceStoreKey: PlaceStore] = [:];
@@ -91,22 +107,40 @@ class TourListViewModel {
     // "load more" (fetchNextPage) is untouched by this cap.
     private let maxPlacesPerArea = 300;
 
-    // Bumped on every fetchList() call, network or cache-hit path alike.
+    // Advanced when a request is replaced, including by a cache hit.
     // Every in-flight callback captures the generation it was issued under
     // (plus its own location/radius/store key) at request time and never
     // reads `self.location`/`self.radius` later — only a callback whose
     // captured generation still matches `self.generation` when it returns is
-    // allowed to touch infos/totalCount/isLoading/isFetchingNext or continue
-    // the pages chain. A superseded response still merges into the store for
-    // its own key/radius (so that work isn't wasted), but nothing else.
+    // allowed to publish, cache or continue the chain. Nearby centers can
+    // share a cache bucket, so even a cache-only write must be gated.
     private var generation: Int = 0;
     // The generation the currently in-flight `lastRequest` chain belongs to.
     private var lastRequestGeneration: Int = 0;
 
-    func fetchList() {
-        guard let loc = location else { return };
+    init(service: any NearbyToursLoading = KGDataTourManager.shared) {
+        self.service = service;
+    }
 
+    func invalidateListRequest() {
         generation += 1;
+        lastRequest = nil;
+        isLoading = false;
+        isFetchingNext = false;
+        listFailed = false;
+        coveredRadius = 0;
+        totalCount = 0;
+    }
+
+    func fetchList(clearResults: Bool = false) {
+        guard let loc = location else { return };
+        if let request = lastRequest, (isLoading || isFetchingNext),
+           request.location.latitude == loc.latitude, request.location.longitude == loc.longitude,
+           request.radius == UInt(radius), request.type == selectedType {
+            return;
+        }
+
+        invalidateListRequest();
         let gen = generation;
         let requestType = selectedType;
         let requestRadius = radius;
@@ -116,50 +150,55 @@ class TourListViewModel {
             let filtered = store.filtered(within: requestRadius, from: loc);
             infos          = filtered;
             totalCount     = filtered.count;   // hasMorePages = false → load-more disabled
-            coveredRadius  = store.maxFetchedRadius;
-            lastRequest    = nil;
-            isFetchingNext = false;
+            coveredRadius  = requestRadius;
+            listRevision  += 1;
             print("[TourListVM] store hit — \(filtered.count) items (store has \(store.places.count), maxR: \(store.maxFetchedRadius))");
             return;
         }
 
         isLoading      = true;
-        // NOTE: infos NOT cleared — old results stay visible during network load
-        totalCount     = 0;
-        coveredRadius  = 0;
-        lastRequest    = nil;
-        isFetchingNext = false;
+        // Keep continuity on map drags and category changes, not across
+        // explicit jumps to unrelated destinations.
+        if clearResults { infos = []; }
 
         print("[TourListVM] fetchList() network call — radius: \(requestRadius), gen: \(gen)");
         lastRequestGeneration = gen;
-        lastRequest = KGDataTourManager.shared.requestList(
+        lastRequest = service.requestList(
+            locale: .current,
             type: requestType,
             location: loc,
             radius: UInt(requestRadius)
         ) { [weak self] (page, items, total, error) in
             DispatchQueue.main.async {
-                self?.handleFirstPage(items: items, total: total, generation: gen, storeKey: storeKey, requestRadius: requestRadius);
+                self?.handleFirstPage(items: items, total: total, failed: error != nil, generation: gen,
+                                      storeKey: storeKey, requestRadius: requestRadius);
             }
         };
     }
 
-    private func handleFirstPage(items: [KGDataTourInfo], total: Int, generation gen: Int, storeKey: PlaceStoreKey, requestRadius: Int) {
+    private func handleFirstPage(items: [KGDataTourInfo], total: Int, failed: Bool, generation gen: Int, storeKey: PlaceStoreKey, requestRadius: Int) {
+        guard gen == generation else { return; }
+        if failed {
+            infos = [];
+            isLoading = false;
+            listFailed = true;
+            lastRequest = nil;
+            listRevision += 1;
+            return;
+        }
+
         var store = placeStores[storeKey] ?? PlaceStore();
         store.merge(items);
         let complete = items.count >= total;
         store.recordCoverage(radius: requestRadius, complete: complete);
         placeStores[storeKey] = store;
 
-        guard gen == generation else {
-            print("[TourListVM] page 1 (gen \(gen)) superseded by gen \(generation) — merged into store only");
-            return;
-        };
-
         totalCount    = total;
         infos         = items;
-        coveredRadius = store.maxFetchedRadius;
+        coveredRadius = min(requestRadius, store.maxFetchedRadius);
         isLoading     = false;
         if complete { lastRequest = nil; }
+        listRevision += 1;
         print("[TourListVM] page 1 loaded — items: \(items.count), total: \(total), hasMorePages: \(hasMorePages)");
     }
 
@@ -171,30 +210,32 @@ class TourListViewModel {
         let storeKey = PlaceStoreKey(location: next.location, type: next.type);
         let requestRadius = Int(next.radius);
 
-        KGDataTourManager.shared.requestList(request: next) { [weak self] (page, items, total, error) in
+        service.requestList(request: next) { [weak self] (page, items, total, error) in
             DispatchQueue.main.async {
-                self?.handleSinglePage(items: items, total: total, generation: gen, storeKey: storeKey, requestRadius: requestRadius);
+                guard let self, gen == self.generation else { return; }
+                if error != nil {
+                    self.lastRequest = nil;
+                    self.isFetchingNext = false;
+                    self.totalCount = self.infos.count;
+                    return;
+                }
+                self.handleSinglePage(items: items, total: total, storeKey: storeKey, requestRadius: requestRadius);
             }
         };
     }
 
     /// Single-page publish used by fetchNextPage's manual "load more" tap:
     /// each call is its own user-visible update, so it publishes immediately.
-    private func handleSinglePage(items: [KGDataTourInfo], total: Int, generation gen: Int, storeKey: PlaceStoreKey, requestRadius: Int) {
+    private func handleSinglePage(items: [KGDataTourInfo], total: Int, storeKey: PlaceStoreKey, requestRadius: Int) {
         var store = placeStores[storeKey] ?? PlaceStore();
         store.merge(items);
         let complete = infos.count + items.count >= total;
         store.recordCoverage(radius: requestRadius, complete: complete);
         placeStores[storeKey] = store;
 
-        guard gen == generation else {
-            print("[TourListVM] page (gen \(gen)) superseded by gen \(generation) — merged into store only");
-            return;
-        };
-
         infos.append(contentsOf: items);
         totalCount     = total;
-        coveredRadius  = store.maxFetchedRadius;
+        coveredRadius  = min(requestRadius, store.maxFetchedRadius);
         isFetchingNext = false;
         if complete { lastRequest = nil; }
         print("[TourListVM] page loaded — items: \(items.count), infos: \(infos.count)/\(totalCount), hasMorePages: \(hasMorePages)");
@@ -220,14 +261,23 @@ class TourListViewModel {
     private func fetchChainedPage(_ request: KGDataTourListRequest, generation gen: Int, storeKey: PlaceStoreKey, requestRadius: Int, accumulated: [KGDataTourInfo]) {
         lastRequest = request;
         print("[TourListVM] fetching page \(request.page)... (gen \(gen))");
-        KGDataTourManager.shared.requestList(request: request) { [weak self] (page, items, total, error) in
+        service.requestList(request: request) { [weak self] (page, items, total, error) in
             DispatchQueue.main.async {
-                self?.handleChainedPage(items: items, total: total, generation: gen, storeKey: storeKey, requestRadius: requestRadius, accumulated: accumulated);
+                self?.handleChainedPage(items: items, total: total, failed: error != nil, generation: gen,
+                                        storeKey: storeKey, requestRadius: requestRadius, accumulated: accumulated);
             }
         };
     }
 
-    private func handleChainedPage(items: [KGDataTourInfo], total: Int, generation gen: Int, storeKey: PlaceStoreKey, requestRadius: Int, accumulated: [KGDataTourInfo]) {
+    private func handleChainedPage(items: [KGDataTourInfo], total: Int, failed: Bool, generation gen: Int, storeKey: PlaceStoreKey, requestRadius: Int, accumulated: [KGDataTourInfo]) {
+        guard gen == generation else { return; }
+        if failed {
+            infos.append(contentsOf: accumulated);
+            totalCount = infos.count;
+            isFetchingNext = false;
+            lastRequest = nil;
+            return;
+        }
         // Conservative default: only claim what's verifiably been loaded so
         // far. Once the chain completes below (gated on generation, so
         // we're only reading this exact chain's own accumulated state) the
@@ -236,11 +286,6 @@ class TourListViewModel {
         store.merge(items);
         store.recordCoverage(radius: requestRadius, complete: false);
         placeStores[storeKey] = store;
-
-        guard gen == generation else {
-            print("[TourListVM] chained page (gen \(gen)) superseded by gen \(generation) — merged into store only");
-            return;
-        };
 
         let newAccumulated = accumulated + items;
         let loadedSoFar = infos.count + newAccumulated.count;
@@ -274,7 +319,7 @@ class TourListViewModel {
             // actually loaded) — that's the honest coverage for a dense
             // area we stopped fetching early, never the full requested
             // radius we didn't really cover.
-            coveredRadius = placeStores[storeKey]?.maxFetchedRadius ?? 0;
+            coveredRadius = min(requestRadius, placeStores[storeKey]?.maxFetchedRadius ?? 0);
             print("[TourListVM] chain complete — infos: \(infos.count)/\(totalCount), capped: \(reachedCap), coveredRadius: \(coveredRadius)");
         }
     }
