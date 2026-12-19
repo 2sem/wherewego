@@ -90,6 +90,9 @@
 "Check the spelling or try a different name." = "Prüfe die Schreibweise oder versuche es mit einem anderen Namen.";
 "Edit search" = "Suche bearbeiten";
 "Couldn't search destinations" = "Die Suche nach Reisezielen ist fehlgeschlagen";
+"Couldn't confirm this destination" = "Dieses Reiseziel konnte nicht eindeutig ermittelt werden";
+"Choose a destination" = "Reiseziel auswählen";
+"Edit your query or search for the full name." = "Ändere deine Suche oder suche nach dem vollständigen Namen.";
 "Check your connection and try again." = "Prüfe deine Internetverbindung und versuche es erneut.";
 "Try Again" = "Erneut versuchen";
 "Couldn't load nearby places" = "Orte in der Nähe konnten nicht geladen werden";

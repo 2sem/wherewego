@@ -1,7 +1,9 @@
 import SwiftUI
 
 struct DestinationSearchScreen: View {
-    @State private var model = DestinationSearchModel(service: MapKitDestinationSearch())
+    @State private var model = DestinationSearchModel(
+        service: MapKitDestinationSearch(), autocomplete: MapKitDestinationSearch()
+    )
     @FocusState private var isQueryFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -17,7 +19,10 @@ struct DestinationSearchScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        model.cancel()
+                        dismiss()
+                    }
                 }
             }
             .defaultFocus($isQueryFocused, true)
@@ -49,31 +54,29 @@ struct DestinationSearchScreen: View {
     @ViewBuilder
     private var results: some View {
         switch model.state {
-        case .results(let destinations):
-            List(destinations) { destination in
-                Button {
-                    isQueryFocused = false
-                    onSelect(destination)
-                    dismiss()
-                } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(destination.title)
-                        if let subtitle = destination.subtitle {
-                            Text(subtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+        case .suggestions(let suggestions):
+            List(suggestions) { suggestion in
+                destinationRow(title: suggestion.title, subtitle: suggestion.subtitle) {
+                    model.resolve(suggestion, onSelect: select)
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-                .accessibilityHint("Shows nearby places on the map")
+            }
+            .listStyle(.plain)
+            .scrollDismissesKeyboard(.never)
+        case .results(let destinations):
+            List {
+                resultRows(destinations)
             }
             .listStyle(.plain)
             .scrollDismissesKeyboard(.interactively)
-        case .loading:
+        case .suggestionChoices(let destinations):
+            List {
+                Section("Choose a destination") {
+                    resultRows(destinations)
+                }
+            }
+            .listStyle(.plain)
+            .scrollDismissesKeyboard(.interactively)
+        case .loading, .resolving:
             ProgressView("Searching for destinations…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         default:
@@ -81,6 +84,32 @@ struct DestinationSearchScreen: View {
                 searchMessage
             }
         }
+    }
+
+    private func resultRows(_ destinations: [MapDestination]) -> some View {
+        ForEach(destinations) { destination in
+            destinationRow(title: destination.title, subtitle: destination.subtitle) {
+                model.chooseResult(id: destination.id, onSelect: select)
+            }
+        }
+    }
+
+    private func destinationRow(title: String, subtitle: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows nearby places on the map")
     }
 
     @ViewBuilder
@@ -108,6 +137,15 @@ struct DestinationSearchScreen: View {
             } actions: {
                 Button("Try Again", action: submit)
             }
+        case .suggestionFailed:
+            ContentUnavailableView {
+                Label("Couldn't confirm this destination", systemImage: "mappin.slash")
+            } description: {
+                Text("Edit your query or search for the full name.")
+            } actions: {
+                Button("Edit search") { isQueryFocused = true }
+                Button("Search", action: submit)
+            }
         default:
             EmptyView()
         }
@@ -117,5 +155,11 @@ struct DestinationSearchScreen: View {
         guard model.canSearch else { return }
         isQueryFocused = false
         model.submit()
+    }
+
+    private func select(_ destination: MapDestination) {
+        isQueryFocused = false
+        onSelect(destination)
+        dismiss()
     }
 }
