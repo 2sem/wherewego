@@ -86,6 +86,9 @@
 "Check the spelling or try a different name." = "Check the spelling or try a different name.";
 "Edit search" = "Edit search";
 "Couldn't search destinations" = "Couldn't search destinations";
+"Couldn't confirm this destination" = "Couldn't confirm this destination";
+"Choose a destination" = "Choose a destination";
+"Edit your query or search for the full name." = "Edit your query or search for the full name.";
 "Check your connection and try again." = "Check your connection and try again.";
 "Try Again" = "Try Again";
 "Couldn't load nearby places" = "Couldn't load nearby places";

@@ -90,6 +90,9 @@
 "Check the spelling or try a different name." = "入力内容を確認するか、別の名前で検索してください。";
 "Edit search" = "検索語を編集";
 "Couldn't search destinations" = "目的地を検索できませんでした";
+"Couldn't confirm this destination" = "この目的地を特定できませんでした";
+"Choose a destination" = "目的地を選択";
+"Edit your query or search for the full name." = "検索語を編集するか、目的地の正式名称で検索してください。";
 "Check your connection and try again." = "通信状況を確認して、もう一度お試しください。";
 "Try Again" = "再試行";
 "Couldn't load nearby places" = "周辺のスポットを読み込めませんでした";

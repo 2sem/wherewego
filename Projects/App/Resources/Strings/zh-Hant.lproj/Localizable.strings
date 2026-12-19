@@ -90,6 +90,9 @@
 "Check the spelling or try a different name." = "請檢查拼寫或試試其他名稱。";
 "Edit search" = "修改搜尋詞";
 "Couldn't search destinations" = "無法搜尋目的地";
+"Couldn't confirm this destination" = "無法確認這個目的地";
+"Choose a destination" = "選擇目的地";
+"Edit your query or search for the full name." = "請修改搜尋詞，或使用完整名稱搜尋。";
 "Check your connection and try again." = "請檢查網路連線後再試一次。";
 "Try Again" = "再試一次";
 "Couldn't load nearby places" = "無法載入附近地點";
