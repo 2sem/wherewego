@@ -1,6 +1,3 @@
-Explorer la Corée devient encore plus simple !
-- Un nouveau panneau sous la carte liste les lieux proches par distance. Touchez-en un pour y aller.
-- La carte de détail affiche votre position en direct et peut vous suivre.
-- Votre point de position s'affiche désormais bien au-dessus du repère de destination.
-- Les nouveaux textes d'écran sont disponibles en 9 langues.
-- Et aussi des améliorations de stabilité et de performances.
+Découvrez les lieux à proximité depuis la carte
+- Explorez les alentours d'une ville, d'un quartier ou d'un monument sans partager votre position actuelle.
+- Des suggestions s'affichent au fil de votre saisie.

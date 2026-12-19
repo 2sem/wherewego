@@ -1,6 +1,3 @@
-Exploring Korea just got easier!
-- A new panel under the map lists nearby places by distance. Tap one to jump to it.
-- The detail map shows your live location and can follow you as you move.
-- Your location dot now stays clearly above the destination marker.
-- New screen text is available in 9 languages.
-- Plus stability and performance improvements.
+Discover nearby attractions from the map
+- Explore places around a city, neighborhood, or landmark without sharing your current location.
+- Suggestions appear as you type.

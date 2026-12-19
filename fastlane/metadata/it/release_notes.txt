@@ -1,6 +1,3 @@
-Esplorare la Corea ora è ancora più facile!
-- Un nuovo pannello sotto la mappa elenca i luoghi vicini per distanza. Tocca un luogo per andarci subito.
-- La mappa di dettaglio mostra la tua posizione in tempo reale e può seguirti.
-- Il punto della tua posizione ora appare ben sopra il segnaposto di destinazione.
-- I nuovi testi delle schermate sono disponibili in 9 lingue.
-- Inoltre, miglioramenti di stabilità e prestazioni.
+Scopri i luoghi vicini dalla mappa
+- Esplora i dintorni di una città, un quartiere o un punto di riferimento senza condividere la tua posizione attuale.
+- I suggerimenti compaiono mentre scrivi.

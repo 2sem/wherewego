@@ -1,6 +1,3 @@
-Korea entdecken ist jetzt noch einfacher!
-- Ein neues Panel unter der Karte listet Orte in der Nähe nach Entfernung. Tippe einen an, um direkt dorthin zu springen.
-- Die Detailkarte zeigt deinen Live-Standort und kann dir folgen.
-- Dein Standortpunkt liegt jetzt deutlich über der Zielmarkierung.
-- Neue Bildschirmtexte gibt es in 9 Sprachen.
-- Außerdem Verbesserungen bei Stabilität und Leistung.
+Orte in der Nähe auf der Karte entdecken
+- Erkunde die Umgebung einer Stadt, eines Viertels oder einer Sehenswürdigkeit, ohne deinen aktuellen Standort zu teilen.
+- Während du tippst, werden Vorschläge angezeigt.

@@ -1,6 +1,3 @@
-Menjelajahi Korea kini makin mudah!
-- Panel baru di bawah peta menampilkan tempat terdekat berdasarkan jarak. Ketuk salah satu untuk langsung menuju ke sana.
-- Peta detail menampilkan lokasi langsungmu dan bisa mengikutimu saat bergerak.
-- Titik lokasimu kini tampil jelas di atas penanda tujuan.
-- Teks layar baru tersedia dalam 9 bahasa.
-- Serta peningkatan stabilitas dan performa.
+Temukan tempat menarik di sekitar lewat peta
+- Jelajahi sekitar kota, kawasan, atau landmark tanpa membagikan lokasi kamu saat ini.
+- Saran muncul saat kamu mengetik.
